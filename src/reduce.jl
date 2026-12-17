@@ -257,21 +257,26 @@ function analyze_rf_args(ex::Expr)
     inits = []
     inputs = []
     for arg in ex.args
+        if isexpr(arg, :block)
+            arg = Expr(:block, filter(x -> !(x isa LineNumberNode), arg.args)...)
+        end
         @match arg begin
-            Expr(:block, acc_init, x) || Expr(:block, acc_init, ::LineNumberNode, x) =>
-                begin
-                    push!(inputs, x)
-                    @match acc_init begin
-                        Expr(:(=), a, i) => begin
-                            push!(accs, a)
-                            push!(inits, i)
-                        end
-                        a => push!(accs, a)
+            Expr(:block, acc_init, x) => begin
+                push!(inputs, x)
+                @match acc_init begin
+                    Expr(:(=), a, i) => begin
+                        push!(accs, a)
+                        push!(inits, i)
                     end
+                    a => push!(accs, a)
                 end
+            end
             Expr(:tuple, a, x) => begin
                 throw(ArgumentError("got `($a, $x)` use `($a; $x)` instead"))
             end
+            _ => throw(ArgumentError(
+                "expected `(acc; input)` or `(acc = init; input)` in `@reduce() do`, got `$arg`",
+            ))
         end
     end
     if !isempty(inits) && length(inits) != length(inputs)

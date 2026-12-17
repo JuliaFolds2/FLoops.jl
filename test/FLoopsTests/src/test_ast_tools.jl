@@ -41,6 +41,17 @@ function test_copy_loop_body()
     end
 end
 
+function test_reduce_arg_line_numbers()
+    arg = Expr(:block, LineNumberNode(1), :(s = 0), LineNumberNode(2), :x)
+    @test FLoops.analyze_rf_args(Expr(:tuple, arg)) == ([:s], [0], [:x])
+end
+
+function test_invalid_reduce_args()
+    for arg in (:s, :(s; x; y))
+        @test_throws ArgumentError FLoops.analyze_rf_args(Expr(:tuple, arg))
+    end
+end
+
 function test_is_dotcall()
     @test is_dotcall(:(a .+ b))
     @test is_dotcall(:(.√a))
