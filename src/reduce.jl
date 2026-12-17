@@ -76,13 +76,8 @@ end
 ```
 """
 macro reduce(args...)
-    # We insert a custom non-`Expr` object `ReduceOpSpec` in the AST
-    # so that the argument to `@reduce` can be later analyzed by
-    # `floop_parallel` below.  We do this because `floop_parallel` is
-    # run after `macroexpand`.  We insert `throw` of `ReduceOpSpec` so
-    # that unprocessed `ReduceOpSpec` becomes an error at runtime
-    # rather than silently failing.
-    :(throw($(ReduceOpSpec(collect(Any, args)))))
+    # Keep the marker in the caller's scope so @floop can replace it.
+    esc(spec_marker(ReduceOpSpec(collect(Any, args))))
 end
 # TODO: detect free variables in `do` blocks
 
@@ -106,7 +101,7 @@ Initialize private variables `pvᵢ` with initializer expression `initᵢ` for
 each task. This can be used for mutating objects in a data race-free manner.
 """
 macro init(ex)
-    :(throw($(initspec(ex))))
+    esc(spec_marker(initspec(ex)))
 end
 
 struct InitSpec

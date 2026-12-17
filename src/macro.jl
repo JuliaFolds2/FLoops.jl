@@ -1,3 +1,9 @@
+@static if VERSION >= v"1.13"
+    _macroexpand(m, ex) = macroexpand(m, ex; legacyscope = false)
+else
+    _macroexpand(m, ex) = macroexpand(m, ex)
+end
+
 """
     @floop begin
         s₁ = initialization of s₁
@@ -39,7 +45,7 @@ See the module docstring of [`FLoops`](@ref) for examples.
 macro floop(ex)
     ctx = MacroContext(__source__, __module__)
     ex, simd = remove_at_simd(__module__, ex)
-    exx = macroexpand(__module__, ex)
+    exx = _macroexpand(__module__, ex)
     isexpr(exx, :for) && return esc(floop_parallel(ctx, exx, simd))
     esc(floop(exx, simd))
 end
@@ -47,7 +53,7 @@ end
 macro floop(executor, ex)
     ctx = MacroContext(__source__, __module__)
     ex, simd = remove_at_simd(__module__, ex)
-    exx = macroexpand(__module__, ex)
+    exx = _macroexpand(__module__, ex)
     esc(floop_parallel(ctx, exx, simd, executor))
 end
 
@@ -65,11 +71,12 @@ gotoexpr(label::Symbol) = :($Goto{$(QuoteNode(label))})
 function floop(ex, simd)
     pre = post = Union{}[]
     ansvar = :_
+    wrap = identity
     if isexpr(ex, :for)
         loops, body = _for_loop(ex)
-    elseif isexpr(ex, :block)
+    elseif isexpr(ex, :block) || isexpr(ex, :var"hygienic-scope")
         args = flattenblockargs(ex)
-        i, ansvar, loops, body =
+        i, ansvar, loops, body, wrap =
             find_first_for_loop(args) |> ifnothing() do
                 throw(ArgumentError("Unsupported expression:\n$ex"))
             end
@@ -96,7 +103,7 @@ function floop(ex, simd)
             asfoldl(rf_arg, coll, body, init_vars, simd)
         end
     end
-    return Expr(:block, pre..., :($ansvar = $foldlex), post...)
+    return Expr(:block, pre..., :($ansvar = $(wrap(foldlex))), post...)
 end
 
 function _for_loop(ex)
@@ -109,12 +116,29 @@ end
 find_first_for_loop(args) =
     firstsomething(enumerate(args)) do (i, x)
         @match x begin
-            Expr(:for, loops, body) => return (i, :_, loops, body)
+            Expr(:for, loops, body) => return (i, :_, loops, body, identity)
             Expr(:local, Expr(:(=), ansvar, Expr(:for, loops, body))) =>
-                return (i, ansvar, loops, body)
+                return (i, ansvar, loops, body, identity)
+            Expr(:var"hygienic-scope", Expr(:block, stmts...), _...) =>
+                find_wrapped_loop(i, x, stmts)
             _ => nothing
         end
     end
+
+# Replace only the escaped loop inside the @inbounds expansion.
+function find_wrapped_loop(i, scope, stmts)
+    firstsomething(enumerate(stmts)) do (j, stmt)
+        @match stmt begin
+            Expr(:local, Expr(:(=), name, Expr(:escape, Expr(:for, loops, body)))) => begin
+                function wrap(folded)
+                    @set scope.args[1].args[j] = :(local $name = $(esc(folded)))
+                end
+                (i, :_, loops, body, wrap)
+            end
+            _ => nothing
+        end
+    end
+end
 
 function gotos_for(external_labels::Vector{Symbol}, unpack_state::Expr, acc::Symbol)
     gotos = map(external_labels) do label
