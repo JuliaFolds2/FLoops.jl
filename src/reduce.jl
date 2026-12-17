@@ -86,6 +86,8 @@ macro reduce(args...)
 end
 # TODO: detect free variables in `do` blocks
 
+spec_marker(spec) = :($throw($spec))
+
 struct ReduceOpSpec
     args::Vector{Any}
     visible::Vector{Symbol}
@@ -144,10 +146,6 @@ function collect_assignments!(lhs, rhs, ex::Expr)
     return (lhs, rhs)
 end
 
-""" Recursively copy `expr::Expr` but not `ReduceOpSpec` or `InitSpec`. """
-copyexpr(expr::Expr) = Expr(expr.head, (copyexpr(a) for a in expr.args)...)
-copyexpr(@nospecialize x) = x
-
 function analyze_loop_local_variables!(spec::Union{ReduceOpSpec,InitSpec}, scopes)
     @assert isempty(spec.visible)
     append!(spec.visible, (var.name for sc in scopes for var in sc.bounds))
@@ -173,7 +171,7 @@ analyze_loop_local_variables!(@nospecialize(_), _) = nothing
 
 """ Fill `visible` field of `ReduceOpSpec` and `InitSpec` in-place. """
 function fill_loop_local_variables!(expr)
-    ex = copyexpr(expr)  # deep copy expr but not ReduceOpSpec or InitSpec
+    ex = copy(expr)  # Copy nested expressions but share the specs.
     analyze_loop_local_variables!(solve_from_local!(simplify_ex(ex)), Any[])
     return expr
 end
@@ -602,8 +600,17 @@ function default_initializers(inits, accs, inputs, updaters)
     return initializers
 end
 
+# Each expansion needs fresh visibility lists but must preserve module references.
+function copy_loop_body(body)
+    return on_reduce_op_spec_reconstructing(
+        spec -> spec_marker(ReduceOpSpec(spec.args)),
+        body;
+        on_init = spec -> spec_marker(InitSpec(spec.expr, spec.lhs, spec.rhs)),
+    )
+end
+
 function as_parallel_loop(ctx::MacroContext, rf_arg, coll, body0::Expr, simd, executor)
-    body0 = deepcopy(body0)  # To be mutated by `fill_loop_local_variables!`.
+    body0 = copy_loop_body(body0)
     dummy_loop_body = quote  # Dummy expression that simulates the loop body for JuliaVariables.
         $rf_arg = nothing
         $(inject_spec_expr_for_analysis(body0))

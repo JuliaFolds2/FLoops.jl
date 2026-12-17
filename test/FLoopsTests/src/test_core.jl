@@ -3,6 +3,14 @@ module TestCore
 using FLoops
 using Test
 
+function test_module_in_loop_body()
+    mods = Vector{Module}(undef, 2)
+    @floop SequentialEx() for i in eachindex(mods)
+        mods[i] = @__MODULE__
+    end
+    @test all(m -> m === @__MODULE__, mods)
+end
+
 function test_two_states()
     xs = 1:10
     @floop begin
