@@ -76,15 +76,12 @@ end
 ```
 """
 macro reduce(args...)
-    # We insert a custom non-`Expr` object `ReduceOpSpec` in the AST
-    # so that the argument to `@reduce` can be later analyzed by
-    # `floop_parallel` below.  We do this because `floop_parallel` is
-    # run after `macroexpand`.  We insert `throw` of `ReduceOpSpec` so
-    # that unprocessed `ReduceOpSpec` becomes an error at runtime
-    # rather than silently failing.
-    :(throw($(ReduceOpSpec(collect(Any, args)))))
+    # Keep the marker in the caller's scope so @floop can replace it.
+    esc(spec_marker(ReduceOpSpec(collect(Any, args))))
 end
 # TODO: detect free variables in `do` blocks
+
+spec_marker(spec) = :($throw($spec))
 
 struct ReduceOpSpec
     args::Vector{Any}
@@ -104,7 +101,7 @@ Initialize private variables `pvᵢ` with initializer expression `initᵢ` for
 each task. This can be used for mutating objects in a data race-free manner.
 """
 macro init(ex)
-    :(throw($(initspec(ex))))
+    esc(spec_marker(initspec(ex)))
 end
 
 struct InitSpec
@@ -144,10 +141,6 @@ function collect_assignments!(lhs, rhs, ex::Expr)
     return (lhs, rhs)
 end
 
-""" Recursively copy `expr::Expr` but not `ReduceOpSpec` or `InitSpec`. """
-copyexpr(expr::Expr) = Expr(expr.head, (copyexpr(a) for a in expr.args)...)
-copyexpr(@nospecialize x) = x
-
 function analyze_loop_local_variables!(spec::Union{ReduceOpSpec,InitSpec}, scopes)
     @assert isempty(spec.visible)
     append!(spec.visible, (var.name for sc in scopes for var in sc.bounds))
@@ -173,7 +166,7 @@ analyze_loop_local_variables!(@nospecialize(_), _) = nothing
 
 """ Fill `visible` field of `ReduceOpSpec` and `InitSpec` in-place. """
 function fill_loop_local_variables!(expr)
-    ex = copyexpr(expr)  # deep copy expr but not ReduceOpSpec or InitSpec
+    ex = copy(expr)  # Copy nested expressions but share the specs.
     analyze_loop_local_variables!(solve_from_local!(simplify_ex(ex)), Any[])
     return expr
 end
@@ -264,21 +257,26 @@ function analyze_rf_args(ex::Expr)
     inits = []
     inputs = []
     for arg in ex.args
+        if isexpr(arg, :block)
+            arg = Expr(:block, filter(x -> !(x isa LineNumberNode), arg.args)...)
+        end
         @match arg begin
-            Expr(:block, acc_init, x) || Expr(:block, acc_init, ::LineNumberNode, x) =>
-                begin
-                    push!(inputs, x)
-                    @match acc_init begin
-                        Expr(:(=), a, i) => begin
-                            push!(accs, a)
-                            push!(inits, i)
-                        end
-                        a => push!(accs, a)
+            Expr(:block, acc_init, x) => begin
+                push!(inputs, x)
+                @match acc_init begin
+                    Expr(:(=), a, i) => begin
+                        push!(accs, a)
+                        push!(inits, i)
                     end
+                    a => push!(accs, a)
                 end
+            end
             Expr(:tuple, a, x) => begin
                 throw(ArgumentError("got `($a, $x)` use `($a; $x)` instead"))
             end
+            _ => throw(ArgumentError(
+                "expected `(acc; input)` or `(acc = init; input)` in `@reduce() do`, got `$arg`",
+            ))
         end
     end
     if !isempty(inits) && length(inits) != length(inputs)
@@ -602,8 +600,17 @@ function default_initializers(inits, accs, inputs, updaters)
     return initializers
 end
 
+# Each expansion needs fresh visibility lists but must preserve module references.
+function copy_loop_body(body)
+    return on_reduce_op_spec_reconstructing(
+        spec -> spec_marker(ReduceOpSpec(spec.args)),
+        body;
+        on_init = spec -> spec_marker(InitSpec(spec.expr, spec.lhs, spec.rhs)),
+    )
+end
+
 function as_parallel_loop(ctx::MacroContext, rf_arg, coll, body0::Expr, simd, executor)
-    body0 = deepcopy(body0)  # To be mutated by `fill_loop_local_variables!`.
+    body0 = copy_loop_body(body0)
     dummy_loop_body = quote  # Dummy expression that simulates the loop body for JuliaVariables.
         $rf_arg = nothing
         $(inject_spec_expr_for_analysis(body0))

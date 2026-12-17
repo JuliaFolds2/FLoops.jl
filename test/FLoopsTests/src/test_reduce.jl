@@ -76,11 +76,13 @@ function sum_arrays_broadcast(arrays, ex = nothing)
     end
 end
 
+is_undefined(err, name) = err isa UndefVarError && err.var === name
+
 function test_simple_broadcast()
     @test sum_arrays_broadcast([[1], [2], [3]]) == [sum(1:3)]
     @test sum_arrays_broadcast([[1], [2], [3]], SequentialEx()) == [sum(1:3)]
-    @test sum_arrays_broadcast([]) == UndefVarError(:s)
-    @test sum_arrays_broadcast([], SequentialEx()) == UndefVarError(:s)
+    @test is_undefined(sum_arrays_broadcast([]), :s)
+    @test is_undefined(sum_arrays_broadcast([], SequentialEx()), :s)
 end
 
 function fused_broadcast(xs)
@@ -150,7 +152,7 @@ function test_mixed_broadcasts()
     @test mixed_broadcasts([[4]]) ==
           mixed_broadcasts2([[4]]) ==
           (a = [4], b = [0], c = [2], d = [3], e = 4, f = [5], g = [-4])
-    @test mixed_broadcasts(1:0) == UndefVarError(:a)
+    @test is_undefined(mixed_broadcasts(1:0), :a)
     @test mixed_broadcasts2(1:0) == (a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0)
 end
 
@@ -290,8 +292,8 @@ end
 function test_init_in_loop()
     @test sum_arrays2([[1], [2], [3]]) == [sum(1:3)]
     @test sum_arrays2([[1], [2], [3]], SequentialEx()) == [sum(1:3)]
-    @test sum_arrays2([]) == UndefVarError(:s)
-    @test sum_arrays2([], SequentialEx()) == UndefVarError(:s)
+    @test is_undefined(sum_arrays2([]), :s)
+    @test is_undefined(sum_arrays2([], SequentialEx()), :s)
 end
 
 function maximum_partition_length(f, xs, ex = nothing)

@@ -3,6 +3,14 @@ module TestCore
 using FLoops
 using Test
 
+function test_module_in_loop_body()
+    mods = Vector{Module}(undef, 2)
+    @floop SequentialEx() for i in eachindex(mods)
+        mods[i] = @__MODULE__
+    end
+    @test all(m -> m === @__MODULE__, mods)
+end
+
 function test_two_states()
     xs = 1:10
     @floop begin
@@ -51,6 +59,42 @@ function test_at_inbounds()
         end
     end
     @test s == sum(xs)
+end
+
+function test_inbounds_loop()
+    xs = zeros(Int, 3)
+    @floop @inbounds for i in eachindex(xs)
+        xs[i] = i
+    end
+    @test xs == 1:3
+end
+
+function test_inbounds_reduction()
+    xs = [4, 5, 6]
+    @floop SequentialEx() for i in eachindex(xs)
+        @inbounds @reduce s += xs[i]
+    end
+    @test s == sum(xs)
+end
+
+function test_inbounds_init()
+    @floop SequentialEx() for i in 1:3
+        @init buf = zeros(Int, 1)
+        @inbounds buf[1] = i
+        @reduce s += buf[1]
+    end
+    @test s == 6
+end
+
+macro axis(n)
+    :(Base.OneTo($(esc(n))))
+end
+
+function test_macro_in_triangular_loop()
+    @floop for i in 1:3, j in @axis(i)
+        @reduce s += j
+    end
+    @test s == 10
 end
 
 function test_function()
